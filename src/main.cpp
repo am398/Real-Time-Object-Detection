@@ -26,9 +26,10 @@ void signal_handler(int) { g_running = false; }
 int main(int argc, char** argv)
 {
     if (argc < 2) {
-        std::cerr << "Usage: " << argv[0] << " <v4l2 device | video file> [width] [height] [fps]\n"
+        std::cerr << "Usage: " << argv[0] << " <v4l2 device | video file | rtsp:// url> [width] [height] [fps]\n"
                    << "  e.g. " << argv[0] << " /dev/video0 640 480 30\n"
-                   << "  e.g. " << argv[0] << " test.mp4 640 480 30\n";
+                   << "  e.g. " << argv[0] << " test.mp4 640 480 30\n"
+                   << "  e.g. " << argv[0] << " rtsp://user:pass@192.168.1.10:554/stream1 640 480 30\n";
         return 1;
     }
 
@@ -37,6 +38,7 @@ int main(int argc, char** argv)
     int height = (argc > 3) ? std::atoi(argv[3]) : 480;
     int fps    = (argc > 4) ? std::atoi(argv[4]) : 30;
     bool is_device = source.rfind("/dev/video", 0) == 0;
+    bool is_rtsp   = source.rfind("rtsp://", 0) == 0;
 
     gst_init(&argc, &argv);
 
@@ -64,6 +66,22 @@ int main(int argc, char** argv)
             "v4l2src device=" + source + " ! "
             "video/x-raw,width=" + std::to_string(width) + ",height=" + std::to_string(height) +
             ",framerate=" + std::to_string(fps) + "/1 ! "
+            "videoconvert ! videoscale ! " + locked_caps + " ! "
+            "appsink name=sink emit-signals=false sync=true max-buffers=1 drop=true";
+    } else if (is_rtsp) {
+        // latency=200 buffers a bit of jitter before it starts delivering;
+        // protocols=tcp avoids the UDP port-per-stream/firewall issues that
+        // are a common reason an otherwise-correct RTSP pipeline never
+        // produces a single buffer. rtph264depay/h264parse/avdec_h264 are
+        // named explicitly rather than left to decodebin's autoplugger,
+        // which throws a generic "Internal data stream error" on some
+        // RTP payloadings (this exact chain is what gst-launch-1.0 proved
+        // works against this camera). Assumes an H.264 RTSP source; a
+        // camera streaming H.265/MJPEG would need rtph265depay/h265parse
+        // or rtpjpegdepay/jpegdec instead.
+        capture_branch =
+            "rtspsrc location=" + source + " latency=200 protocols=tcp ! "
+            "rtph264depay ! h264parse ! avdec_h264 ! "
             "videoconvert ! videoscale ! " + locked_caps + " ! "
             "appsink name=sink emit-signals=false sync=true max-buffers=1 drop=true";
     } else {
